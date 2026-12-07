@@ -527,7 +527,7 @@ public class PSM {
             return position + String.valueOf(peptide.charAt(position - 1));
     }
 
-    /** The mass of the working mod at a site (0 = N-term, 1 to peptide length = residue), or 0 if it has none */
+    /** The mass of the working mod at a site (0 = N-term, 1 to peptide length = residue, peptide length + 1 = C-term), or 0 if it has none */
     public float modMassAt(int position) {
         for (Mod mod : assignedMods) {
             if (mod.position == position)
@@ -540,7 +540,8 @@ public class PSM {
      * Write this PSM's row for quantification: its working state (delta mass, assigned mods, peptide mass), plus a mass
      * shift written as a modification at a site. The PSM's working state itself is left as is, so it still describes
      * the PSM as analyzed, and reading the row back (with its assigned mass shift) gives the same state again.
-     * @param position  site of the mass shift: 0 = N-term, 1 to peptide length = residue. Ignored without a shift.
+     * @param position  site of the mass shift: 0 = N-term, 1 to peptide length = residue, peptide length + 1 = C-term.
+     *                  Ignored without a shift.
      * @param shift     mass shift moved from the delta mass into the peptide mass, or null to write only the working
      *                  state, which is skipped when the row already holds it
      * @param siteTotal the mod mass the site then holds in Assigned Modifications, which can only hold one mass per

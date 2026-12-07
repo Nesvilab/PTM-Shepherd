@@ -275,6 +275,7 @@ public class PTMShepherd {
 
 		params.put("output_extended", "false");
 		params.put("prep_for_ionquant", "false");
+		params.put("ionquant_prep_label_sites", ""); // sites that can carry a label take no mass shift, e.g. nK for TMT
 		params.put("output_extended_diagmine", "false");
 		params.put("output_path", "");
 		params.put("run_from_old", "false");
@@ -536,11 +537,18 @@ public class PTMShepherd {
 			}
 		}
 		File massList = new File(normFName(IonQuantPrep.MASS_LIST_NAME));
+		String labelSites = params.get("ionquant_prep_label_sites");
 		IonQuantPrep prep = new IonQuantPrep(peakBounds, Double.parseDouble(params.get("precursor_tol")),
-				Integer.parseInt(params.get("precursor_mass_units")));
+				Integer.parseInt(params.get("precursor_mass_units")), labelSites);
 		IonQuantPrep.Summary summary = prep.prepare(tables, massList);
 		out.printf("\tMass shifts written as modifications: %d PSMs in a peak (peak apex mass), %d PSMs outside all peaks (own mass)%n",
 				summary.inPeak, summary.outsidePeaks);
+		if (summary.movedToCTerm > 0)
+			out.printf("\tOf those, %d PSMs had their shift written at the C-terminus, as its site can carry a label (%s)%n",
+					summary.movedToCTerm, labelSites);
+		if (summary.leftOnLabelSite > 0)
+			out.printf("\tLeft as they were: %d PSMs whose shift's site can carry a label (%s), and whose C-terminus could not take it%n",
+					summary.leftOnLabelSite, labelSites);
 		if (summary.snapped > 0)
 			out.printf("\tOf those, %d PSMs were given a mass within %.3f Da of their own, to keep masses distinct for IonQuant%n",
 					summary.snapped, IonQuantPrep.MIN_MASS_SPACING);

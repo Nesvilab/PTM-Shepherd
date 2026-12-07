@@ -43,6 +43,10 @@ import java.util.TreeSet;
  *     <li>the mass is placed at the site MSFragger localized that PSM's delta mass to (its MSFragger Localization; the
  *     first of tied best sites), or at the N-terminus if it was not localized. It is added to a mod already at that
  *     site, as a site has one mass in Assigned Modifications.</li>
+ *     <li>a site that can carry a label (ionquant_prep_label_sites: the N-terminus and K for TMT, K and R for SILAC)
+ *     takes no mass shift, as the label would no longer be found by its mass: TMT-Integrator would take the PSM for
+ *     unlabeled, and IonQuant would not pair its light and heavy forms. The shift goes to the C-terminus instead, alike
+ *     for every label state of a peptide; a PSM whose C-terminus is a label site or has a mod is left as it was.</li>
  *     <li>the masses written are kept {@link #MIN_MASS_SPACING} apart, which IonQuant needs of its --modlist</li>
  *     <li>the row's Assigned Modifications, Modified Peptide, Calculated Peptide Mass, Calculated M/Z and Delta Mass
  *     (the residual left after the shift) are rewritten, and the shift is recorded in {@link #ASSIGNED_MASS_SHIFT_COL}.
@@ -75,10 +79,15 @@ public class IonQuantPrep {
 	private final FastLocator locator;
 	private final double precursorTol;
 	private final int precursorUnits;
+	/* the sites that can carry a label, which take no mass shift: residues in upper case, n and c the peptide termini */
+	private final String labelSites;
 
 	/** Counts of what happened to the PSMs, for the log and tests */
 	public static class Summary {
 		public int inPeak, outsidePeaks, unmodified, inconsistent, snapped, tables, massesWritten;
+		/* of the PSMs with a mass shift: those moved off a label site to the C-terminus, and those left as they were
+		 * because their C-terminus could not take it either */
+		public int movedToCTerm, leftOnLabelSite;
 	}
 
 	/** The PSMs of one ion as written: the same peptide, mods, mass shift and site. They are written alike. */
@@ -105,11 +114,38 @@ public class IonQuantPrep {
 	 * @param precursorUnits precursor_mass_units, 0 = Da, 1 = ppm
 	 */
 	public IonQuantPrep(double[][] peakBounds, double precursorTol, int precursorUnits) {
+		this(peakBounds, precursorTol, precursorUnits, "");
+	}
+
+	/**
+	 * @param labelSites ionquant_prep_label_sites: the sites that can carry a label, which take no mass shift, as residue
+	 *                   letters, with n and c for the peptide N- and C-terminus (e.g. "nK" for TMT, "KR" for SILAC);
+	 *                   empty or null for none
+	 */
+	public IonQuantPrep(double[][] peakBounds, double precursorTol, int precursorUnits, String labelSites) {
 		this.peakBounds = peakBounds;
 		// FastLocator cannot index an empty peak list
 		this.locator = peakBounds[0].length == 0 ? null : new FastLocator(peakBounds, precursorTol, precursorUnits);
 		this.precursorTol = precursorTol;
 		this.precursorUnits = precursorUnits;
+		this.labelSites = labelSites == null ? "" : labelSites.trim();
+	}
+
+	/**
+	 * Whether a site of {@code peptide} can carry a label: position 0 is the N-terminus (n), peptide length + 1 the
+	 * C-terminus (c), any other its residue. A residue letter matches in either case, but n and c are the termini.
+	 */
+	boolean isLabelSite(String peptide, int position) {
+		if (position == 0)
+			return labelSites.indexOf('n') >= 0;
+		if (position == peptide.length() + 1)
+			return labelSites.indexOf('c') >= 0;
+		char residue = Character.toUpperCase(peptide.charAt(position - 1));
+		for (char s : labelSites.toCharArray()) {
+			if (s != 'n' && s != 'c' && Character.toUpperCase(s) == residue)
+				return true;
+		}
+		return false;
 	}
 
 	/**
@@ -145,12 +181,22 @@ public class IonQuantPrep {
 					summary.unmodified++;
 					continue;
 				}
+				String localization = table.msfraggerLocalizationCol == -1 ? "" : psm.getColumnValue(table.msfraggerLocalizationCol);
+				int localized = localizedSite(localization, psm.getPeptide());
+				// a label site takes no shift: the C-terminus does, unless it is a label site too or has a mod
+				int cTerm = psm.getPeptide().length() + 1;
+				boolean onLabelSite = isLabelSite(psm.getPeptide(), localized);
+				if (onLabelSite && (isLabelSite(psm.getPeptide(), cTerm) || Math.abs(psm.modMassAt(cTerm)) >= 0.0005)) {
+					summary.leftOnLabelSite++;
+					continue;
+				}
+				if (onLabelSite)
+					summary.movedToCTerm++;
+				int site = onLabelSite ? cTerm : localized;
 				if (peak == -1)
 					summary.outsidePeaks++;
 				else
 					summary.inPeak++;
-				String localization = table.msfraggerLocalizationCol == -1 ? "" : psm.getColumnValue(table.msfraggerLocalizationCol);
-				int site = localizedSite(localization, psm.getPeptide());
 				Ion ion = ions.computeIfAbsent(psm.getPeptide() + "|" + psm.printAssignedMods() + "|" + massShift + "|" + site,
 						k -> new Ion(psm, massShift, site));
 				ion.psmCount++;

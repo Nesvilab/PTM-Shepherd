@@ -52,3 +52,4 @@ remainder_mass_allowed_res = all // Placeholder
 
 output_extended = false // Retains intermediate and spectrum-level files
 prep_for_ionquant = false // Writes each PSM's mass shift (peak apex) into its psm.tsv row as a modification so IonQuant quantifies mass-shifted peptides as their own ions. Also writes ptm-shepherd-output/ionquant_mod_masses.txt to append to IonQuant's --modlist
+ionquant_prep_label_sites = // Sites that can carry a label (e.g. nK for TMT, KR for SILAC): prep_for_ionquant writes a mass shift on such a site at the C-terminus instead

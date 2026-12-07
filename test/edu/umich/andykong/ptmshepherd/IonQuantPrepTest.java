@@ -337,6 +337,90 @@ public class IonQuantPrepTest {
         assertEquals("PEPT[181]SIDEK", cell(prepped, 2, "Modified Peptide"));
     }
 
+    /** TMT: a shift on the N-terminus or a K, which carry the label, goes to the C-terminus; one on another residue stays */
+    @Test
+    public void shiftsOnLabelSitesGoToTheCTerminus() throws IOException {
+        File psmFile = writeTable("psm.tsv",
+                row(1, "PEPTIDEK", "n[230]PEPTIDEK[357]", 2, 1385.7808, 15.9945, "N-term(229.1629),8K(229.1629)", ""),           // not localized
+                row(2, "PEPTIDEK", "n[230]PEPTIDEK[357]", 2, 1385.7808, 14.0160, "N-term(229.1629),8K(229.1629)", "PEPTIDEk"),   // the K
+                row(3, "PEPTSIDEK", "n[230]PEPTSIDEK[357]", 2, 1472.8128, 79.9660, "N-term(229.1629),9K(229.1629)", "PEPTsIDEK")); // S5
+        IonQuantPrep.Summary summary = new IonQuantPrep(PEAKS, 0.01, 0, "nK").prepare(List.of(new PSMFile(psmFile, 0)),
+                tempDir.resolve("masses.txt").toFile());
+        assertEquals(3, summary.inPeak);
+        assertEquals(2, summary.movedToCTerm);
+        assertEquals(0, summary.leftOnLabelSite);
+
+        PSMFile prepped = new PSMFile(psmFile, 0);
+        assertEquals("N-term(229.1629),8K(229.1629),C-term(15.9949)", cell(prepped, 0, "Assigned Modifications"));
+        assertEquals("C-term(15.9949)", cell(prepped, 0, IonQuantPrep.ASSIGNED_MASS_SHIFT_COL));
+        assertEquals("n[230]PEPTIDEK[357]c[33]", cell(prepped, 0, "Modified Peptide"));
+        assertEquals(1385.7808 + 15.9949, Double.parseDouble(cell(prepped, 0, "Calculated Peptide Mass")), TOL);
+        assertEquals("N-term(229.1629),8K(229.1629),C-term(14.0157)", cell(prepped, 1, "Assigned Modifications"));
+        assertEquals("N-term(229.1629),5S(79.9663),9K(229.1629)", cell(prepped, 2, "Assigned Modifications"));
+        // read back, the shift written at the C-terminus is the delta mass again
+        assertEquals(15.9945, prepped.psms.get(0).getDMass(), TOL);
+        assertEquals(14.0160, prepped.psms.get(1).getDMass(), TOL);
+    }
+
+    /** A shift moved off a label site to a C-terminus that is a label site too, or has a mod, is not written */
+    @Test
+    public void aShiftWithNoSiteToGoToIsLeftOut() throws IOException {
+        File psmFile = writeTable("psm.tsv",
+                row(1, "PEPTIDEK", "n[230]PEPTIDEK[357]", 2, 1385.7808, 15.9945, "N-term(229.1629),8K(229.1629)", ""),
+                row(2, "PEPTIDEK", "n[230]PEPTIDEK[357]c[16]", 2, 1384.7968, 15.9945,
+                        "N-term(229.1629),8K(229.1629),C-term(-0.9840)", ""));
+        IonQuantPrep.Summary summary = new IonQuantPrep(PEAKS, 0.01, 0, "nK").prepare(List.of(new PSMFile(psmFile, 0)),
+                tempDir.resolve("masses.txt").toFile());
+        assertEquals(1, summary.inPeak);
+        assertEquals(1, summary.movedToCTerm);
+        assertEquals(1, summary.leftOnLabelSite);
+        PSMFile prepped = new PSMFile(psmFile, 0);
+        assertEquals("N-term(229.1629),8K(229.1629),C-term(-0.9840)", cell(prepped, 1, "Assigned Modifications"));
+        assertEquals("15.9945", cell(prepped, 1, "Delta Mass"));
+        assertEquals("", cell(prepped, 1, IonQuantPrep.ASSIGNED_MASS_SHIFT_COL));
+
+        File cLabeled = writeTable("psm2.tsv",
+                row(1, "PEPTIDEK", "n[230]PEPTIDEK[357]", 2, 1385.7808, 15.9945, "N-term(229.1629),8K(229.1629)", ""));
+        summary = new IonQuantPrep(PEAKS, 0.01, 0, "nKc").prepare(List.of(new PSMFile(cLabeled, 0)),
+                tempDir.resolve("masses2.txt").toFile());
+        assertEquals(0, summary.inPeak);
+        assertEquals(1, summary.leftOnLabelSite);
+        assertEquals("N-term(229.1629),8K(229.1629)", cell(new PSMFile(cLabeled, 0), 0, "Assigned Modifications"));
+    }
+
+    /** SILAC: the light and heavy PSMs of one peptide and shift get the shift at one site, so IonQuant still pairs them */
+    @Test
+    public void lightAndHeavyFormsGetTheShiftAtOneSite() throws IOException {
+        File psmFile = writeTable("psm.tsv",
+                row(1, "PEPTIDEK", "", 2, 927.4549, 15.9945, "", "PEPTIDEk"),
+                row(2, "PEPTIDEK", "PEPTIDEK[136]", 2, 935.4691, 15.9945, "8K(8.0142)", "PEPTIDEk"),
+                row(3, "PEPTIDEK", "", 2, 927.4549, 14.0160, "", ""),                                  // not localized
+                row(4, "PEPTIDEK", "PEPTIDEK[136]", 2, 935.4691, 14.0160, "8K(8.0142)", ""));
+        IonQuantPrep.Summary summary = new IonQuantPrep(PEAKS, 0.01, 0, "KR").prepare(List.of(new PSMFile(psmFile, 0)),
+                tempDir.resolve("masses.txt").toFile());
+        assertEquals(2, summary.movedToCTerm);
+        PSMFile prepped = new PSMFile(psmFile, 0);
+        assertEquals("C-term(15.9949)", cell(prepped, 0, "Assigned Modifications"));
+        assertEquals("8K(8.0142),C-term(15.9949)", cell(prepped, 1, "Assigned Modifications"));
+        // the N-terminus carries no SILAC label
+        assertEquals("N-term(14.0157)", cell(prepped, 2, "Assigned Modifications"));
+        assertEquals("N-term(14.0157),8K(8.0142)", cell(prepped, 3, "Assigned Modifications"));
+    }
+
+    @Test
+    public void labelSitesAreResiduesAndTermini() {
+        IonQuantPrep tmt = new IonQuantPrep(PEAKS, 0.01, 0, "nK");
+        assertTrue(tmt.isLabelSite("NKC", 0));                                 // n is the N-terminus
+        assertFalse(tmt.isLabelSite("NKC", 1));                                // not asparagine
+        assertTrue(tmt.isLabelSite("NKC", 2));
+        assertFalse(tmt.isLabelSite("NKC", 4));                                // the C-terminus
+        IonQuantPrep cTerm = new IonQuantPrep(PEAKS, 0.01, 0, "kc");
+        assertTrue(cTerm.isLabelSite("NKC", 2));                               // a residue in either case
+        assertTrue(cTerm.isLabelSite("NKC", 4));                               // c is the C-terminus
+        assertFalse(cTerm.isLabelSite("NKC", 3));                              // not cysteine
+        assertFalse(new IonQuantPrep(PEAKS, 0.01, 0).isLabelSite("NKC", 2));  // none by default
+    }
+
     @Test
     public void setModifiedPeptideSite() {
         assertEquals("PEPTS[167]IDEK", PSM.setModifiedPeptideSite("", "PEPTSIDEK", 5, 79.9663));
