@@ -51,4 +51,4 @@ remainder_masses = 203.07937 // Masses to be localized to peptides. Comma-separa
 remainder_mass_allowed_res = all // Placeholder
 
 output_extended = false // Retains intermediate and spectrum-level files
-prep_for_ionquant = false // Prepares the PSM table for IonQuant processing
+prep_for_ionquant = false // Writes each PSM's mass shift (peak apex) into its psm.tsv row as a modification so IonQuant quantifies mass-shifted peptides as their own ions. Also writes ptm-shepherd-output/ionquant_mod_masses.txt to append to IonQuant's --modlist

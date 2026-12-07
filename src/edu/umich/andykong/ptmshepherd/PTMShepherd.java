@@ -274,6 +274,7 @@ public class PTMShepherd {
 		params.put("diagmine_printAuc", "true");
 
 		params.put("output_extended", "false");
+		params.put("prep_for_ionquant", "false");
 		params.put("output_extended_diagmine", "false");
 		params.put("output_path", "");
 		params.put("run_from_old", "false");
@@ -522,13 +523,33 @@ public class PTMShepherd {
 	}
 
 	private static void prepForIonQuant(double[][] peakBounds) {
-		out.println("Prepping PSM tables for IonQuant");
+		out.println("Preparing PSM tables for IonQuant");
+		ArrayList<PSMFile> tables = new ArrayList<>();
 		for (String ds : datasets.keySet()) {
 			for (PSMFile pf : psmFiles.get(ds)) {
-				pf.preparePsmTableForIonQuant(peakBounds, Integer.parseInt(params.get("precursor_mass_units")), Double.parseDouble(params.get("precursor_tol")));
+				if (pf.loadedFromUnfiltered) {
+					// saving it would write rows a previous run filtered out back into psm.tsv
+					out.printf("\tWarning: not preparing %s for IonQuant, it was read from a previous run's unfiltered PSM table%n", pf.fname);
+					continue;
+				}
+				tables.add(pf);
 			}
 		}
-		out.println("Done");
+		File massList = new File(normFName(IonQuantPrep.MASS_LIST_NAME));
+		IonQuantPrep prep = new IonQuantPrep(peakBounds, Double.parseDouble(params.get("precursor_tol")),
+				Integer.parseInt(params.get("precursor_mass_units")));
+		IonQuantPrep.Summary summary = prep.prepare(tables, massList);
+		out.printf("\tMass shifts written as modifications: %d PSMs in a peak (peak apex mass), %d PSMs outside all peaks (own mass)%n",
+				summary.inPeak, summary.outsidePeaks);
+		if (summary.snapped > 0)
+			out.printf("\tOf those, %d PSMs were given a mass within %.3f Da of their own, to keep masses distinct for IonQuant%n",
+					summary.snapped, IonQuantPrep.MIN_MASS_SPACING);
+		out.printf("\tLeft unmodified: %d PSMs in the zero or an isotope error peak%n", summary.unmodified);
+		if (summary.inconsistent > 0)
+			out.printf("\tLeft as they were: %d PSMs whose peptide mass plus delta mass is not their observed mass%n", summary.inconsistent);
+		out.printf("\tWrote %d modification masses to %s. If IonQuant is given a --modlist, append these masses to it.%n",
+				summary.massesWritten, massList);
+		out.println("Done preparing PSM tables for IonQuant\n");
 	}
 
 	private static void combineHistogramTables(boolean calcIntensity) {
@@ -850,7 +871,7 @@ public class PTMShepherd {
 		//After knowing where all files should be, remove ones from old runs
 		if(!Boolean.parseBoolean(params.get("run_from_old"))) {
 			List<String> filesToDelete = Arrays.asList(peaksName,
-					peakSummaryAnnotatedName, peakSummaryName, combinedTSVName);
+					peakSummaryAnnotatedName, peakSummaryName, combinedTSVName, IonQuantPrep.MASS_LIST_NAME);
 			for (String f : filesToDelete) {
 				Path p = Paths.get(normFName(f)).toAbsolutePath().normalize();
 				deleteFile(p, true);
@@ -896,6 +917,7 @@ public class PTMShepherd {
                 for (int i = 0; i < previousPsmFiles.get(ds).size(); i++) {
                     PSMFile pf = new PSMFile(new File(previousPsmFiles.get(ds).get(i)), Integer.parseInt(getParam("msfragger_massdiff_to_varmod")));
                     pf.fname = new File(datasets.get(ds).get(i)[0]);    // set the fname to the original psm.tsv path for correct referencing
+                    pf.loadedFromUnfiltered = true;
                     datasetPSMFiles.add(pf);
                 }
                 psmFiles.put(ds, datasetPSMFiles);

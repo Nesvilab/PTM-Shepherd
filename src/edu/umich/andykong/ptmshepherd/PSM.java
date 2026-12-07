@@ -28,10 +28,32 @@ public class PSM {
     private ArrayList<Mod> assignedMods;		// position -> mass
     private String modifiedPeptide;
     private String originalModifiedPeptide;
+    /* Mass of the peptide with its working assigned mods (no delta mass), in double precision from the Calculated
+     * Peptide Mass column. calcPepMass is a float, which is only good to ~0.0005 Da at peptide masses. */
+    private double baseCalcPepMass;
+    /* The working delta mass in double precision, from the Delta Mass column, for writing it back to 4 decimals */
+    private double baseDeltaMass;
+    /* Whether the working state (delta mass, assigned mods, peptide mass) differs from what the row says: true when
+     * MSFragger's mass-diff-to-variable-mod delta was pulled back into the delta mass, or a previous IonQuant prep
+     * was undone */
+    private boolean workingStateDiffersFromRow;
+
+    public static final double PROTON_MASS = 1.00727646688;
+    private static final double HYDROGEN_MASS = 1.00782503;
+    private static final double OH_MASS = 17.00273965;
 
     PSM(int lineNum, String line, int massdiffToVarmod, int specCol, int pepCol, int modPepCol, int chargeCol, int calcMassCol, int dMassCol, int assignedModCol, int msfraggerLocalizationCol) {
+        this(lineNum, line, massdiffToVarmod, specCol, pepCol, modPepCol, chargeCol, calcMassCol, dMassCol, assignedModCol, msfraggerLocalizationCol, -1);
+    }
+
+    /**
+     * @param assignedMassShiftCol the column a previous IonQuant prep wrote this row's mass shift to
+     *                             ({@link IonQuantPrep#ASSIGNED_MASS_SHIFT_COL}), or -1. The shift is taken back out of
+     *                             the assigned mods and into the delta mass, so the PSM is analyzed as it was before.
+     */
+    PSM(int lineNum, String line, int massdiffToVarmod, int specCol, int pepCol, int modPepCol, int chargeCol, int calcMassCol, int dMassCol, int assignedModCol, int msfraggerLocalizationCol, int assignedMassShiftCol) {
         this.lineNum = lineNum;
-        this.spLine = new ArrayList<>(Arrays.asList(line.replace("\n","").split("\t")));
+        this.spLine = new ArrayList<>(Arrays.asList(line.replace("\n","").split("\t", -1)));
         this.fileName = null;
         this.spec = reNormName(spLine.get(specCol));
         String[] spSpec = spec.split("\\.", -1);
@@ -39,6 +61,17 @@ public class PSM {
         this.peptide = spLine.get(pepCol);
         this.charge = Integer.parseInt(spLine.get(chargeCol));
         initializeMods(massdiffToVarmod, dMassCol, assignedModCol, modPepCol, msfraggerLocalizationCol, calcMassCol);
+        workingStateDiffersFromRow = !assignedMods.equals(originalAssignedMods) || dMass != originalDeltaMass;
+        /* The row's masses in double precision: a float holds 4 decimals only up to ~1000 Da. Mass moved between the
+         * mods and the delta mass is rounded to the 4 decimals of the table, so float error does not reach the 4th. */
+        double rowCalcMass = Double.parseDouble(spLine.get(calcMassCol));
+        double rowDeltaMass = Double.parseDouble(spLine.get(dMassCol));
+        double deltaMassMoved = round4((double) dMass - originalDeltaMass);
+        if (assignedMassShiftCol >= 0 && assignedMassShiftCol < spLine.size() && !spLine.get(assignedMassShiftCol).trim().isEmpty()) {
+            deltaMassMoved = undoAssignedMassShift(spLine.get(assignedMassShiftCol).trim(), rowCalcMass, rowDeltaMass);
+        }
+        baseCalcPepMass = rowCalcMass + round4(sumMasses(assignedMods) - sumMasses(originalAssignedMods));
+        baseDeltaMass = rowDeltaMass + deltaMassMoved;
     }
 
     public String printLine() {
@@ -290,18 +323,13 @@ public class PSM {
     }
 
     public String printAssignedMods() {
+        return printAssignedMods(assignedMods);
+    }
+
+    public String printAssignedMods(List<Mod> mods) {
         ArrayList<String> modStrs = new ArrayList<>();
-        for (Mod mod : assignedMods) {
-            StringBuilder sb = new StringBuilder();
-            if (mod.position == 0) {
-                sb.append("N-term");
-            } else if (mod.position == getPeptide().length() + 1) {
-                sb.append("C-term");
-            } else {
-                sb.append(mod.position).append(getPeptide().charAt(mod.position-1));
-            }
-            sb.append(String.format("(%.4f)", mod.mass));
-            modStrs.add(sb.toString());
+        for (Mod mod : mods) {
+            modStrs.add(siteLabel(mod.position) + String.format(Locale.ROOT, "(%.4f)", mod.mass));
         }
         return String.join(",", modStrs);
     }
@@ -384,6 +412,215 @@ public class PSM {
             }
         }
         return residueIndex - 1;
+    }
+
+    /** Mass of the peptide with its working assigned mods and without the delta mass, from the table in double precision */
+    public double getBaseCalcPepMass() {
+        return baseCalcPepMass;
+    }
+
+    /**
+     * Take a mass shift a previous IonQuant prep wrote to this row back out of the assigned mods, peptide mass and
+     * modified peptide, and into the delta mass, so the PSM is analyzed exactly as before the prep.
+     * @param massShiftStr the row's {@link IonQuantPrep#ASSIGNED_MASS_SHIFT_COL} cell, e.g. "5S(79.9663)" or "N-term(14.0157)"
+     * @param rowCalcMass  the row's Calculated Peptide Mass
+     * @param rowDeltaMass the row's Delta Mass
+     * @return the mass shift, moved into the delta mass
+     */
+    private double undoAssignedMassShift(String massShiftStr, double rowCalcMass, double rowDeltaMass) {
+        Mod shift = parseModString(massShiftStr);
+        double shiftMass = Double.parseDouble(massShiftStr.substring(massShiftStr.indexOf('(') + 1, massShiftStr.lastIndexOf(')')).trim());
+        /* Masses are restored through their 4-decimal strings, so they are bit for bit the floats the unprepared table
+         * is read as: Philosopher's 4-decimal delta masses sit exactly on histogram bin edges, so a float one ulp off
+         * can move a PSM to the next bin and the peak apex with it. */
+        dMass = roundTo4Decimals(rowDeltaMass + shiftMass);
+        calcPepMass = roundTo4Decimals(rowCalcMass - shiftMass);
+        /* The site holds the shift plus the mod it had before (none, if the shift cancelled that mod out): take the
+         * shift back off, removing the mod if none is left, or putting it back where Philosopher lists it */
+        int index = indexOfSite(assignedMods, shift.position);
+        double siteMass = index == -1 ? 0 : round4(assignedMods.get(index).mass);
+        float remainingSiteMass = roundTo4Decimals(siteMass - shiftMass);
+        if (Math.abs(remainingSiteMass) < 0.0005) {
+            remainingSiteMass = 0;
+            if (index != -1)
+                assignedMods.remove(index);
+        } else if (index != -1) {
+            assignedMods.set(index, new Mod(shift.position, remainingSiteMass));
+        } else {
+            assignedMods.add(philosopherIndex(assignedMods, shift.position), new Mod(shift.position, remainingSiteMass));
+        }
+        modifiedPeptide = setModifiedPeptideSite(modifiedPeptide, peptide, shift.position, remainingSiteMass);
+        modArr = null;
+        workingStateDiffersFromRow = true;
+        return shiftMass;
+    }
+
+    private static int indexOfSite(List<Mod> mods, int position) {
+        for (int i = 0; i < mods.size(); i++) {
+            if (mods.get(i).position == position)
+                return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Where a mod at a site goes in a list of mods in the order Philosopher writes Assigned Modifications: N-term
+     * first, then residues by their label as text ("12C" before "4C"), then C-term
+     */
+    private int philosopherIndex(List<Mod> mods, int position) {
+        int i = 0;
+        while (i < mods.size() && comparePhilosopherOrder(mods.get(i).position, position) < 0) {
+            i++;
+        }
+        return i;
+    }
+
+    private int comparePhilosopherOrder(int positionA, int positionB) {
+        int groupA = positionA == 0 ? 0 : positionA == peptide.length() + 1 ? 2 : 1;
+        int groupB = positionB == 0 ? 0 : positionB == peptide.length() + 1 ? 2 : 1;
+        if (groupA != groupB)
+            return Integer.compare(groupA, groupB);
+        return siteLabel(positionA).compareTo(siteLabel(positionB));
+    }
+
+    /** A mass to the 4 decimals of the table: recovers the value a float was read from, for masses up to ~1000 Da */
+    static double round4(double mass) {
+        return Math.round(mass * 10000) / 10000.0;
+    }
+
+    /** Parse one Philosopher-format mod: "5S(79.9663)", "N-term(42.0106)" or "C-term(-0.9840)" */
+    private Mod parseModString(String modStr) {
+        int p = modStr.indexOf('(');
+        int q = modStr.lastIndexOf(')');
+        String spos = modStr.substring(0, p).trim();
+        float mass = Float.parseFloat(modStr.substring(p + 1, q).trim());
+        int pos;
+        if (spos.equals("N-term"))
+            pos = 0;
+        else if (spos.equals("C-term"))
+            pos = peptide.length() + 1;
+        else
+            pos = Integer.parseInt(spos.substring(0, spos.length() - 1));
+        return new Mod(pos, mass);
+    }
+
+    /** The float a table cell holding this value to 4 decimals is read as */
+    static float roundTo4Decimals(double value) {
+        return Float.parseFloat(String.format(Locale.ROOT, "%.4f", value));
+    }
+
+    private static double sumMasses(List<Mod> mods) {
+        double sum = 0;
+        for (Mod mod : mods) {
+            sum += mod.mass;
+        }
+        return sum;
+    }
+
+    /** Philosopher-format site label for a mod position: "N-term", "C-term", or e.g. "5S" */
+    public String siteLabel(int position) {
+        if (position == 0)
+            return "N-term";
+        else if (position == peptide.length() + 1)
+            return "C-term";
+        else
+            return position + String.valueOf(peptide.charAt(position - 1));
+    }
+
+    /** The mass of the working mod at a site (0 = N-term, 1 to peptide length = residue), or 0 if it has none */
+    public float modMassAt(int position) {
+        for (Mod mod : assignedMods) {
+            if (mod.position == position)
+                return mod.mass;
+        }
+        return 0;
+    }
+
+    /**
+     * Write this PSM's row for quantification: its working state (delta mass, assigned mods, peptide mass), plus a mass
+     * shift written as a modification at a site. The PSM's working state itself is left as is, so it still describes
+     * the PSM as analyzed, and reading the row back (with its assigned mass shift) gives the same state again.
+     * @param position  site of the mass shift: 0 = N-term, 1 to peptide length = residue. Ignored without a shift.
+     * @param shift     mass shift moved from the delta mass into the peptide mass, or null to write only the working
+     *                  state, which is skipped when the row already holds it
+     * @param siteTotal the mod mass the site then holds in Assigned Modifications, which can only hold one mass per
+     *                  site: the shift plus any mod already there ({@link #modMassAt})
+     */
+    public void writeForQuant(int position, Float shift, float siteTotal, int dMassCol, int calcMassCol, int calcMzCol, int assignedModCol, int modPepCol) {
+        if (shift == null) {
+            if (workingStateDiffersFromRow) {
+                writeRow(assignedMods, modifiedPeptide, baseCalcPepMass, baseDeltaMass, dMassCol, calcMassCol, calcMzCol, assignedModCol, modPepCol);
+            }
+            return;
+        }
+
+        /* the site's mod is changed in place, so reading the row back lists the mods in the same order */
+        ArrayList<Mod> newMods = copyMods(assignedMods);
+        int index = indexOfSite(newMods, position);
+        boolean siteHasMass = Math.abs(siteTotal) >= 0.0005;
+        if (index != -1 && siteHasMass)
+            newMods.set(index, new Mod(position, siteTotal));
+        else if (index != -1)
+            newMods.remove(index);
+        else if (siteHasMass)
+            newMods.add(philosopherIndex(newMods, position), new Mod(position, siteTotal));
+        String newModPep = setModifiedPeptideSite(modifiedPeptide, peptide, position, siteTotal);
+        double shiftMass = round4(shift);
+        writeRow(newMods, newModPep, baseCalcPepMass + shiftMass, baseDeltaMass - shiftMass, dMassCol, calcMassCol, calcMzCol, assignedModCol, modPepCol);
+    }
+
+    private void writeRow(List<Mod> mods, String modPep, double calcMass, double deltaMass, int dMassCol, int calcMassCol, int calcMzCol, int assignedModCol, int modPepCol) {
+        spLine.set(assignedModCol, printAssignedMods(mods));
+        // Philosopher leaves Modified Peptide blank for a peptide without variable mods
+        spLine.set(modPepCol, modPep.contains("[") ? modPep : "");
+        spLine.set(calcMassCol, String.format(Locale.ROOT, "%.4f", calcMass));
+        spLine.set(calcMzCol, String.format(Locale.ROOT, "%.4f", (calcMass + charge * PROTON_MASS) / charge));
+        spLine.set(dMassCol, String.format(Locale.ROOT, "%.4f", deltaMass));
+    }
+
+    /**
+     * Set the mod mass at one site of a Philosopher-format modified peptide string (e.g. n[43]PEPM[147]TIDE), where
+     * each bracket holds the residue (or terminal group) mass plus its mods, rounded to an integer.
+     * @param modPep    modified peptide, or the bare/blank peptide if it has no mods
+     * @param peptide   unmodified peptide sequence
+     * @param position  0 = N-term, peptide length + 1 = C-term, otherwise residue position (1-indexed)
+     * @param totalMass total mod mass at the site; 0 removes the site's bracket
+     */
+    public static String setModifiedPeptideSite(String modPep, String peptide, int position, double totalMass) {
+        if (modPep == null || modPep.isEmpty())
+            modPep = peptide;
+        boolean hasMod = Math.abs(totalMass) >= 0.0005;
+        if (position == 0) {
+            if (modPep.startsWith("n["))
+                modPep = modPep.substring(modPep.indexOf(']') + 1);
+            return hasMod ? String.format("n[%d]", Math.round(HYDROGEN_MASS + totalMass)) + modPep : modPep;
+        }
+        if (position == peptide.length() + 1) {
+            int cStart = modPep.lastIndexOf("c[");
+            if (cStart >= 0 && modPep.endsWith("]"))
+                modPep = modPep.substring(0, cStart);
+            return hasMod ? modPep + String.format("c[%d]", Math.round(OH_MASS + totalMass)) : modPep;
+        }
+
+        // find the residue: the position-th upper case letter
+        int residueIndex = -1;
+        int letterCount = 0;
+        for (int i = 0; i < modPep.length(); i++) {
+            if (Character.isUpperCase(modPep.charAt(i)) && ++letterCount == position) {
+                residueIndex = i;
+                break;
+            }
+        }
+        if (residueIndex < 0)
+            throw new IllegalArgumentException(String.format("No residue %d in modified peptide %s", position, modPep));
+        String before = modPep.substring(0, residueIndex + 1);
+        String after = modPep.substring(residueIndex + 1);
+        if (after.startsWith("["))
+            after = after.substring(after.indexOf(']') + 1);
+        if (!hasMod)
+            return before + after;
+        double residueMass = AAMasses.monoisotopic_masses[modPep.charAt(residueIndex) - 'A'];
+        return before + String.format("[%d]", Math.round(residueMass + totalMass)) + after;
     }
 
     public String toString() {

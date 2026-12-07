@@ -16,7 +16,6 @@
 
 package edu.umich.andykong.ptmshepherd;
 
-import edu.umich.andykong.ptmshepherd.core.FastLocator;
 import edu.umich.andykong.ptmshepherd.localization.SiteLocalization;
 import umich.ms.glyco.Glycan;
 import umich.ms.glyco.GlycanParser;
@@ -39,7 +38,10 @@ public class PSMFile {
     public int dMassCol, precursorCol, assignedModCol, observedModCol, fraggerLocCol, peptideCol, modPeptideCol,
 			calcMZcol, peptideCalcMassCol, chargeCol, intensityCol, specCol, msfraggerLocalizationCol, positionScoresCol,
 			bestPositionsCol, ionsBestPosCol, scoreBestPositionCol, scoreAllUnshiftedCol, ionsAllUnshiftedCol,
-			eValCol, retentionCol, glycanCompCol, glycanScoreCol, glycanQvalCol;
+			eValCol, retentionCol, glycanCompCol, glycanScoreCol, glycanQvalCol, assignedMassShiftCol;
+	/* the table was read from a previous run's unfiltered PSM table (see PTMShepherd.loadPSMFiles), so it holds rows
+	 * that are not in the psm.tsv at fname */
+	public boolean loadedFromUnfiltered = false;
 
 	public int massdiffToVarmod;
 	public File fname;
@@ -78,6 +80,7 @@ public class PSMFile {
 		glycanCompCol = getColumn("Total Glycan Composition");
 		glycanScoreCol = getColumn("Glycan Score");
 		glycanQvalCol = getColumn("Glycan q-value");
+		assignedMassShiftCol = getColumn(IonQuantPrep.ASSIGNED_MASS_SHIFT_COL);
 		precursorCol = getPrecursorCol();
 
 		//find delta mass column for different philosopher versions
@@ -321,43 +324,6 @@ public class PSMFile {
 		return cnts;
 	}
 
-	/* Add new column to PSM table in place to make it IonQuant compatible */
-	public void preparePsmTableForIonQuant(double[][] peakBounds, int precUnits, double precTol) {
-		/* Check to make sure IonQuant column doesnt already exist */
-		if (!(getColumn("Theoretical Modification Mass") == -1)) { /* Already exists */
-			System.out.printf("\tPSM table at %s already IonQuant compatible\n",this.fname);
-			return;
-		}
-
-		FastLocator locator = new FastLocator(peakBounds, precTol, precUnits);
-		String tempFoutName = fname + ".iq.tmp";
-        try {
-            PrintWriter out = new PrintWriter(new FileWriter(tempFoutName));
-
-            /* Write the new header */
-            out.println(String.join("\t", headers) + "\tTheoretical Modification Mass");
-
-            /* For each line in the file, find the peak apex from the delta mass*/
-            for (PSM psm: psms) {
-                double dmass = psm.getDMass();
-                double theoreticalDmass;
-                if (locator.getIndex(dmass) == -1)
-                    theoreticalDmass = dmass;
-                else
-                    theoreticalDmass = peakBounds[0][locator.getIndex(dmass)];
-                out.println(String.join("\t", psm.spLine) + "\t" + String.format("%.4f", theoreticalDmass));
-            }
-
-            out.close();
-        } catch (IOException e) {
-            PTMShepherd.die("error writing IonQuant compatible PSM file: " + fname + "\n" + e.getMessage());
-        }
-
-        fname.delete();
-		File newFileName = new File(tempFoutName);
-		newFileName.renameTo(fname);
-	}
-
 	/**
 	 * Reads all lines into PSMs in the psms array and stores the scan to line index mapping in scanToLineMap.
 	 */
@@ -379,13 +345,20 @@ public class PSMFile {
 				// handle previous glyco run removing mass diffs
 				massdiffToVarmod = 1;
 			}
+			if (assignedMassShiftCol != -1) {
+				// a previous IonQuant prep rewrote every row it changed in mode 0 (delta mass in the Delta Mass column),
+				// with its mass shift as a mod that each PSM takes back out when it is read
+				if (massdiffToVarmod != 0)
+					System.out.printf("\tPSM table %s was prepared for IonQuant by a previous run, reading it with mass_diff_to_variable_mod 0%n", f);
+				massdiffToVarmod = 0;
+			}
 			this.massdiffToVarmod = massdiffToVarmod;
 
 			int i = 0;
 			String cline;
 			while ((cline = in.readLine()) != null) {
 				if (!cline.isEmpty()) {
-					PSM thisPSM = new PSM(i, cline, this.massdiffToVarmod, specCol, peptideCol, modPeptideCol, chargeCol, peptideCalcMassCol, dMassCol, assignedModCol, msfraggerLocalizationCol);
+					PSM thisPSM = new PSM(i, cline, this.massdiffToVarmod, specCol, peptideCol, modPeptideCol, chargeCol, peptideCalcMassCol, dMassCol, assignedModCol, msfraggerLocalizationCol, assignedMassShiftCol);
 					psms.add(thisPSM);
 					i++;
 				}
