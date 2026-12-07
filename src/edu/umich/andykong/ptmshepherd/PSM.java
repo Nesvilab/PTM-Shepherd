@@ -435,8 +435,9 @@ public class PSM {
          * can move a PSM to the next bin and the peak apex with it. */
         dMass = roundTo4Decimals(rowDeltaMass + shiftMass);
         calcPepMass = roundTo4Decimals(rowCalcMass - shiftMass);
-        /* The site holds the shift plus the mod it had before (none, if the shift cancelled that mod out): take the
-         * shift back off, removing the mod if none is left, or putting it back where Philosopher lists it */
+        /* The site holds the shift alone, which is removed, or nothing, if the shift cancelled a mod out, which is put
+         * back where Philosopher lists it. A table prepared before shifts were kept off sites with a mod can instead
+         * hold the shift plus the mod the site had: the shift is taken back off, leaving that mod. */
         int index = indexOfSite(assignedMods, shift.position);
         double siteMass = index == -1 ? 0 : round4(assignedMods.get(index).mass);
         float remainingSiteMass = roundTo4Decimals(siteMass - shiftMass);
@@ -527,27 +528,21 @@ public class PSM {
             return position + String.valueOf(peptide.charAt(position - 1));
     }
 
-    /** The mass of the working mod at a site (0 = N-term, 1 to peptide length = residue, peptide length + 1 = C-term), or 0 if it has none */
-    public float modMassAt(int position) {
-        for (Mod mod : assignedMods) {
-            if (mod.position == position)
-                return mod.mass;
-        }
-        return 0;
-    }
-
     /**
      * Write this PSM's row for quantification: its working state (delta mass, assigned mods, peptide mass), plus a mass
-     * shift written as a modification at a site. The PSM's working state itself is left as is, so it still describes
-     * the PSM as analyzed, and reading the row back (with its assigned mass shift) gives the same state again.
-     * @param position  site of the mass shift: 0 = N-term, 1 to peptide length = residue, peptide length + 1 = C-term.
-     *                  Ignored without a shift.
-     * @param shift     mass shift moved from the delta mass into the peptide mass, or null to write only the working
-     *                  state, which is skipped when the row already holds it
-     * @param siteTotal the mod mass the site then holds in Assigned Modifications, which can only hold one mass per
-     *                  site: the shift plus any mod already there ({@link #modMassAt})
+     * shift written as a modification at a site that has none, or as the removal of the mod at its site. The PSM's
+     * working state itself is left as is, so it still describes the PSM as analyzed, and reading the row back (with its
+     * assigned mass shift) gives the same state again.
+     * @param position site of the mass shift: 0 = N-term, 1 to peptide length = residue, peptide length + 1 = C-term.
+     *                 Ignored without a shift. If it has a working mod, the shift must be that mod's mass taken off,
+     *                 which removes it: a shift is never summed with a mod (Assigned Modifications holds one mass per
+     *                 site), as e.g. a TMT label's N-term(229.1629) would become N-term(245.1578), which downstream tools
+     *                 cannot read as a label plus a shift.
+     * @param shift    mass shift moved from the delta mass into the peptide mass, or null to write only the working
+     *                 state, which is skipped when the row already holds it
+     * @throws IllegalArgumentException if the site has a working mod the shift does not cancel out
      */
-    public void writeForQuant(int position, Float shift, float siteTotal, int dMassCol, int calcMassCol, int calcMzCol, int assignedModCol, int modPepCol) {
+    public void writeForQuant(int position, Float shift, int dMassCol, int calcMassCol, int calcMzCol, int assignedModCol, int modPepCol) {
         if (shift == null) {
             if (workingStateDiffersFromRow) {
                 writeRow(assignedMods, modifiedPeptide, baseCalcPepMass, baseDeltaMass, dMassCol, calcMassCol, calcMzCol, assignedModCol, modPepCol);
@@ -555,17 +550,21 @@ public class PSM {
             return;
         }
 
-        /* the site's mod is changed in place, so reading the row back lists the mods in the same order */
         ArrayList<Mod> newMods = copyMods(assignedMods);
         int index = indexOfSite(newMods, position);
-        boolean siteHasMass = Math.abs(siteTotal) >= 0.0005;
-        if (index != -1 && siteHasMass)
-            newMods.set(index, new Mod(position, siteTotal));
-        else if (index != -1)
+        float siteMass;
+        if (index == -1) {
+            siteMass = shift;
+            if (Math.abs(shift) >= 0.0005)
+                newMods.add(philosopherIndex(newMods, position), new Mod(position, shift));
+        } else if (Math.abs(round4(newMods.get(index).mass) + round4(shift)) < 0.0005) {
+            siteMass = 0;
             newMods.remove(index);
-        else if (siteHasMass)
-            newMods.add(philosopherIndex(newMods, position), new Mod(position, siteTotal));
-        String newModPep = setModifiedPeptideSite(modifiedPeptide, peptide, position, siteTotal);
+        } else {
+            throw new IllegalArgumentException(String.format("Cannot write mass shift %.4f at %s of %s, which has a mod it does not cancel out: %s",
+                    shift, siteLabel(position), peptide, printAssignedMods()));
+        }
+        String newModPep = setModifiedPeptideSite(modifiedPeptide, peptide, position, siteMass);
         double shiftMass = round4(shift);
         writeRow(newMods, newModPep, baseCalcPepMass + shiftMass, baseDeltaMass - shiftMass, dMassCol, calcMassCol, calcMzCol, assignedModCol, modPepCol);
     }

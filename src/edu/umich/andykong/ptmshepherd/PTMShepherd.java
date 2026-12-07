@@ -543,16 +543,20 @@ public class PTMShepherd {
 		IonQuantPrep.Summary summary = prep.prepare(tables, massList);
 		out.printf("\tMass shifts written as modifications: %d PSMs in a peak (peak apex mass), %d PSMs outside all peaks (own mass)%n",
 				summary.inPeak, summary.outsidePeaks);
-		if (summary.movedToCTerm > 0)
-			out.printf("\tOf those, %d PSMs had their shift written at the C-terminus, as its site can carry a label (%s)%n",
-					summary.movedToCTerm, labelSites);
-		if (summary.leftOnLabelSite > 0)
-			out.printf("\tLeft as they were: %d PSMs whose shift's site can carry a label (%s), and whose C-terminus could not take it%n",
-					summary.leftOnLabelSite, labelSites);
+		String labelSitesNote = labelSites == null || labelSites.trim().isEmpty() ? "" : " or can carry a label (" + labelSites.trim() + ")";
+		if (summary.movedToFreeSite > 0)
+			out.printf("\tOf those, %d PSMs had their shift written at the next free site, as the site it was localized to (or the N-terminus, if not localized) has a modification%s%n",
+					summary.movedToFreeSite, labelSitesNote);
+		if (summary.cancelledMod > 0)
+			out.printf("\tOf those, %d PSMs had a shift that is the loss of a modification they have, which was removed instead%n",
+					summary.cancelledMod);
 		if (summary.snapped > 0)
 			out.printf("\tOf those, %d PSMs were given a mass within %.3f Da of their own, to keep masses distinct for IonQuant%n",
 					summary.snapped, IonQuantPrep.MIN_MASS_SPACING);
 		out.printf("\tLeft unmodified: %d PSMs in the zero or an isotope error peak%n", summary.unmodified);
+		if (summary.noFreeSite > 0)
+			out.printf("\tLeft as they were: %d PSMs with no site free for their shift (every site has a modification%s)%n",
+					summary.noFreeSite, labelSitesNote);
 		if (summary.inconsistent > 0)
 			out.printf("\tLeft as they were: %d PSMs whose peptide mass plus delta mass is not their observed mass%n", summary.inconsistent);
 		out.printf("\tWrote %d modification masses to %s. If IonQuant is given a --modlist, append these masses to it.%n",
